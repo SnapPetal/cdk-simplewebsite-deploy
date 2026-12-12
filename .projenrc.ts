@@ -47,4 +47,21 @@ const project = new awscdk.AwsCdkConstructLibrary({
     mavenServerId: 'central-ossrh',
   },
 });
+
+// GitHub blocks pull_request_target by default on public repositories (projen/projen#5118).
+// Use pull_request with read-only pull-requests permission instead.
+const prLintWorkflow = project.github?.tryFindWorkflow('pull-request-lint');
+prLintWorkflow?.file?.addDeletionOverride('on.pull_request_target');
+prLintWorkflow?.file?.addOverride('on.pull_request', {
+  types: [
+    'labeled',
+    'opened',
+    'synchronize',
+    'reopened',
+    'ready_for_review',
+    'edited',
+  ],
+});
+prLintWorkflow?.file?.addOverride('jobs.validate.permissions.pull-requests', 'read');
+
 project.synth();
