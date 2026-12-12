@@ -55,7 +55,7 @@ importers:
         version: 1.143.0(supports-color@8.1.1)
       jsii-docgen:
         specifier: ^10.5.0
-        version: 10.13.6(jsii-rosetta@6.0.29(supports-color@8.1.1))
+        version: 10.13.7(jsii-rosetta@6.0.29(supports-color@8.1.1))
       jsii-pacmak:
         specifier: ^1.143.0
         version: 1.143.0(jsii-rosetta@6.0.29(supports-color@8.1.1))
@@ -2060,8 +2060,8 @@ packages:
     engines: {node: '>= 14.17.0'}
     hasBin: true
 
-  jsii-docgen@10.13.6:
-    resolution: {integrity: sha512-0Qe7mnbkD7wp4kxzqMeWZ/a5pzuf73YMgctmB3EobQH5J1HlQLc4G/SQGDiQBfVpDVZDfHMTRvwC0Ty1YpElIw==}
+  jsii-docgen@10.13.7:
+    resolution: {integrity: sha512-w+j20eJoi8d8AQ1Bv75bh+6imUFgoXbTJ1S3zenIkr6Del1glpMSmb8eMWCwRtholuMq+3AgK8eM+K8a+uyqSQ==}
     hasBin: true
     peerDependencies:
       jsii-rosetta: ^1.85.0 || ~5.0.14 || ~5.1.2 || ~5.2.0 || ~5.3.0 || ~5.4.0 || ~5.5.0 || ~5.6.0 || ~5.7.0 || ~5.8.0 || ~5.9.1 || ~6.0.0
@@ -5384,7 +5384,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  jsii-docgen@10.13.6(jsii-rosetta@6.0.29(supports-color@8.1.1)):
+  jsii-docgen@10.13.7(jsii-rosetta@6.0.29(supports-color@8.1.1)):
     dependencies:
       '@jsii/spec': 1.143.0
       case: 1.6.3
