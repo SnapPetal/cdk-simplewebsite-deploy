@@ -8,110 +8,33 @@ on:
         required: true
         type: string
       pass_number:
-        description: "Automated coding pass number (1, 2, or 3)"
+        description: "Automated coding pass number (1..3)"
         required: false
         default: "1"
         type: string
       bedrock_model:
-        description: "Amazon Bedrock cross-region inference profile ID"
+        description: "Optional Amazon Bedrock model ID override"
         required: false
-        default: "us.anthropic.claude-sonnet-4-6"
+        default: ""
         type: string
 
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
-  id-token: write
-
-concurrency:
-  group: agent-code-issue-${{ inputs.issue_number }}
-  cancel-in-progress: false
-
 jobs:
-  implement:
-    name: Implement Issue #${{ inputs.issue_number }} (Pass ${{ inputs.pass_number }}/3)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Validate issue and pass number
-        env:
-          ISSUE_NUMBER: ${{ inputs.issue_number }}
-          PASS_NUMBER: ${{ inputs.pass_number }}
-        run: |
-          if ! [[ "$ISSUE_NUMBER" =~ ^[0-9]+$ ]]; then
-            echo "Invalid issue_number: ${ISSUE_NUMBER}" >&2
-            exit 1
-          fi
-          if ! [[ "$PASS_NUMBER" =~ ^[1-3]$ ]]; then
-            echo "Refusing pass_number=${PASS_NUMBER}: maximum 3 automated passes allowed before human review." >&2
-            exit 1
-          fi
-
-      - name: Checkout repo
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          token: ${{ secrets.AGENT_PR_TOKEN || github.token }}
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
-        with:
-          version: 12.4.2
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-          package-manager-cache: false
-
-      - name: Install dependencies
-        run: pnpm i --no-frozen-lockfile
-
-      - name: Configure AWS Bedrock OIDC credentials
-        uses: aws-actions/configure-aws-credentials@v6
-        with:
-          role-to-assume: arn:aws:iam::664759038511:role/GitHubActionsCodingAgentBedrock
-          role-session-name: github-actions-agent-code-${{ inputs.issue_number }}-p${{ inputs.pass_number }}
-          aws-region: "us-east-1"
-
-      - name: Fetch issue and existing PR context
-        id: issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ inputs.issue_number }}
-        run: |
-          gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json number,title,body,labels,comments > /tmp/issue.json
-          gh pr list --repo "$GITHUB_REPOSITORY" --head "agent/issue-${ISSUE_NUMBER}" --state open --json number,title,url,comments,reviews,statusCheckRollup > /tmp/existing-pr.json
-
-      - name: Run Claude Code on Amazon Bedrock
-        uses: anthropics/claude-code-action@v1
-        with:
-          use_bedrock: "true"
-          github_token: ${{ secrets.AGENT_PR_TOKEN || github.token }}
-          claude_args: "--model ${{ inputs.bedrock_model }} --max-turns 50"
-          prompt: |
-            Implement GitHub issue #${{ inputs.issue_number }} from `/tmp/issue.json` in this repository.
-            This is automated coding pass #${{ inputs.pass_number }} of 3 (after 3 passes, unresolved issues are routed to human review).
-
-            Strict rules:
-            1. Read and follow `AGENTS.md` (if present) and existing repository conventions completely.
-            2. Work on branch `agent/issue-${{ inputs.issue_number }}`. If that branch or an open PR already exists (see `/tmp/existing-pr.json`), check out `origin/agent/issue-${{ inputs.issue_number }}` and address all PR review comments and failed CI checks instead of starting over. Never push directly to `main`.
-            3. Do NOT hand-edit projen-managed files directly without updating `.projenrc.ts`, and do NOT modify release tokens or npm publishing workflows.
-            4. Run `pnpm exec projen build` (including tests and synthesis checks) and ensure it passes cleanly.
-            5. Commit and push your changes to `agent/issue-${{ inputs.issue_number }}`. If no PR exists yet, open a pull request against `main` referencing `Closes #${{ inputs.issue_number }}`.
-
-      - name: Handle failed coding pass (3-pass limit)
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ inputs.issue_number }}
-          PASS_NUMBER: ${{ inputs.pass_number }}
-        run: |
-          if [[ "$PASS_NUMBER" =~ ^[1-3]$ ]] && [ "$PASS_NUMBER" -ge 3 ]; then
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels" -f "labels[]=needs-human" >/dev/null || true
-            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY"               --body "Automated coding pass ${PASS_NUMBER}/3 failed. Reached the 3-pass automated limit—routing to \`needs-human\` for human review." || true
-          else
-            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels/agent-dispatched" >/dev/null 2>&1 || true
-            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY"               --body "Automated coding pass ${PASS_NUMBER}/3 failed. Cleared \`agent-dispatched\` so n8n will schedule the next pass (max 3 passes before human review)." || true
-          fi
+  code:
+    uses: SnapPetal/agent-workflows/.github/workflows/agent-code-reusable.yml@main
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+    with:
+      issue_number: ${{ inputs.issue_number }}
+      pass_number: ${{ inputs.pass_number }}
+      bedrock_model: ${{ inputs.bedrock_model }}
+      setup_strategy: "pnpm"
+      node_version: "24"
+      pnpm_version: "12.4.2"
+      install_command: "pnpm i --no-frozen-lockfile"
+      verify_instructions: "Run `pnpm exec projen build` (including tests and synthesis checks) and ensure it passes cleanly."
+      extra_safety_rules: "Do NOT hand-edit projen-managed files directly without updating `.projenrc.ts`, and do NOT modify release tokens or npm publishing workflows."
+    secrets:
+      AGENT_PR_TOKEN: ${{ secrets.AGENT_PR_TOKEN }}
