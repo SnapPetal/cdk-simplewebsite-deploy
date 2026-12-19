@@ -1,0 +1,79 @@
+name: Agent Review (Bedrock)
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to review"
+        required: true
+        type: string
+      bedrock_model:
+        description: "Amazon Bedrock cross-region inference profile ID"
+        required: false
+        default: "us.anthropic.claude-sonnet-4-6"
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write
+
+concurrency:
+  group: agent-review-pr-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: Review PR (Bedrock)
+    # Automatically review coding-agent PRs (agent/* branches) or any PR via manual dispatch.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.draft == false &&
+       startsWith(github.event.pull_request.head.ref, 'agent/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Resolve PR number
+        id: pr
+        env:
+          EVENT_PR: ${{ github.event.pull_request.number }}
+          INPUT_PR: ${{ inputs.pr_number }}
+        run: |
+          pr_num="${EVENT_PR:-$INPUT_PR}"
+          if ! [[ "$pr_num" =~ ^[0-9]+$ ]]; then
+            echo "Invalid PR number: ${pr_num}" >&2
+            exit 1
+          fi
+          echo "number=${pr_num}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Configure AWS Bedrock Review OIDC credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::664759038511:role/GitHubActionsReviewAgentBedrock
+          role-session-name: github-actions-agent-review-${{ steps.pr.outputs.number }}
+          aws-region: "us-east-1"
+
+      - name: Run Read-Only Claude Review Agent on Amazon Bedrock
+        uses: anthropics/claude-code-action@v1
+        with:
+          use_bedrock: "true"
+          github_token: ${{ github.token }}
+          claude_args: "--model ${{ inputs.bedrock_model || 'us.anthropic.claude-sonnet-4-6' }} --max-turns 10"
+          prompt: |
+            You are the dedicated Read-Only PR Review Agent reviewing pull request #${{ steps.pr.outputs.number }}.
+
+            Inspect the PR diff using `gh pr diff ${{ steps.pr.outputs.number }}` and read `AGENTS.md` (if present).
+            Do NOT edit files, push commits, or merge the PR.
+
+            Post a single concise review comment on PR #${{ steps.pr.outputs.number }} (`gh pr comment`) covering:
+            1. Compliance with `AGENTS.md` (if present) and repository conventions.
+            2. Security, data-loss, or unintended infrastructure/deployment risks.
+            3. Missing tests or edge cases.
+            4. Clear verdict: **Ready for human merge** or **Changes requested** with exact file/line items.
