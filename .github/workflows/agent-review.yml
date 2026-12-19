@@ -27,11 +27,12 @@ concurrency:
 jobs:
   review:
     name: Review PR (Bedrock)
-    # Automatically review coding-agent PRs (agent/* branches) or any PR via manual dispatch.
+    # Automatically review non-draft coding-agent PRs tied to an issue (agent/issue-*),
+    # or manual dispatch (still verified to link an issue below).
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.pull_request.draft == false &&
-       startsWith(github.event.pull_request.head.ref, 'agent/'))
+       startsWith(github.event.pull_request.head.ref, 'agent/issue-'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -48,12 +49,36 @@ jobs:
           fi
           echo "number=${pr_num}" >> "$GITHUB_OUTPUT"
 
+      - name: Verify PR is tied to an issue
+        id: issue_link
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          pr_json=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefName,body,closingIssuesReferences)
+          linked=$(printf '%s' "$pr_json" | python3 -c '
+          import json, re, sys
+          pr = json.load(sys.stdin)
+          closing = pr.get("closingIssuesReferences") or []
+          body = pr.get("body") or ""
+          has_closing_ref = len(closing) > 0 or bool(
+              re.search(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#\d+\b", body, re.I)
+          )
+          print("true" if has_closing_ref else "false")
+          ')
+          echo "tied=${linked}" >> "$GITHUB_OUTPUT"
+          if [ "$linked" != "true" ]; then
+            echo "PR #${PR_NUMBER} is not tied to a GitHub issue; skipping Bedrock review."
+          fi
+
       - name: Checkout repo
+        if: steps.issue_link.outputs.tied == 'true'
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Configure AWS Bedrock Review OIDC credentials
+        if: steps.issue_link.outputs.tied == 'true'
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: arn:aws:iam::664759038511:role/GitHubActionsReviewAgentBedrock
@@ -61,6 +86,7 @@ jobs:
           aws-region: "us-east-1"
 
       - name: Run Read-Only Claude Review Agent on Amazon Bedrock
+        if: steps.issue_link.outputs.tied == 'true'
         uses: anthropics/claude-code-action@v1
         with:
           use_bedrock: "true"
