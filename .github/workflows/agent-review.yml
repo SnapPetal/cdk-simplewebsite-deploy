@@ -18,6 +18,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
+  issues: write
   id-token: write
 
 concurrency:
@@ -56,18 +57,22 @@ jobs:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
         run: |
           pr_json=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json headRefName,body,closingIssuesReferences)
-          linked=$(printf '%s' "$pr_json" | python3 -c '
+          issue_num=$(printf '%s' "$pr_json" | python3 -c '
           import json, re, sys
           pr = json.load(sys.stdin)
           closing = pr.get("closingIssuesReferences") or []
+          if closing and closing[0].get("number"):
+              print(closing[0]["number"])
+              sys.exit(0)
           body = pr.get("body") or ""
-          has_closing_ref = len(closing) > 0 or bool(
-              re.search(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#\d+\b", body, re.I)
-          )
-          print("true" if has_closing_ref else "false")
+          m = re.search(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", body, re.I)
+          print(m.group(1) if m else "")
           ')
-          echo "tied=${linked}" >> "$GITHUB_OUTPUT"
-          if [ "$linked" != "true" ]; then
+          if [ -n "$issue_num" ]; then
+            echo "tied=true" >> "$GITHUB_OUTPUT"
+            echo "issue_number=${issue_num}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tied=false" >> "$GITHUB_OUTPUT"
             echo "PR #${PR_NUMBER} is not tied to a GitHub issue; skipping Bedrock review."
           fi
 
@@ -93,13 +98,64 @@ jobs:
           github_token: ${{ github.token }}
           claude_args: "--model ${{ inputs.bedrock_model || 'us.anthropic.claude-sonnet-4-6' }} --max-turns 10"
           prompt: |
-            You are the dedicated Read-Only PR Review Agent reviewing pull request #${{ steps.pr.outputs.number }}.
+            You are the dedicated Read-Only PR Review Agent reviewing pull request #${{ steps.pr.outputs.number }} (linked to issue #${{ steps.issue_link.outputs.issue_number }}).
 
             Inspect the PR diff using `gh pr diff ${{ steps.pr.outputs.number }}` and read `AGENTS.md` (if present).
-            Do NOT edit files, push commits, or merge the PR.
+            Do NOT edit files, push commits, edit labels, or merge the PR.
 
             Post a single concise review comment on PR #${{ steps.pr.outputs.number }} (`gh pr comment`) covering:
             1. Compliance with `AGENTS.md` (if present) and repository conventions.
             2. Security, data-loss, or unintended infrastructure/deployment risks.
             3. Missing tests or edge cases.
-            4. Clear verdict: **Ready for human merge** or **Changes requested** with exact file/line items.
+            4. End with one exact final line:
+               - `Verdict: **Ready for human merge**` (safe and complete), OR
+               - `Verdict: **Changes requested**` (fixable code/test issues for the next automated pass, with exact file/line items), OR
+               - `Verdict: **Human review required**` (security, IAM, retention, or policy violation that must escalate straight to a human without automated retries).
+
+      - name: Handle review verdict (3-pass limit)
+        if: steps.issue_link.outputs.tied == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          ISSUE_NUMBER: ${{ steps.issue_link.outputs.issue_number }}
+        run: |
+          verdict=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json comments \
+            | python3 -c '
+          import json, re, sys
+          comments = json.load(sys.stdin).get("comments") or []
+          if not comments:
+              print("unknown")
+              sys.exit(0)
+          body = comments[-1].get("body") or ""
+          if re.search(r"Human review required", body, re.I):
+              print("human")
+          elif re.search(r"Changes requested", body, re.I):
+              print("changes")
+          elif re.search(r"Ready for human merge", body, re.I):
+              print("ready")
+          else:
+              print("unknown")
+          ')
+          echo "Review verdict: ${verdict}"
+
+          if [ "$verdict" = "human" ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels" -f "labels[]=needs-human" >/dev/null || true
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --body "PR #${PR_NUMBER} review flagged a policy/security issue (**Human review required**). Stopping automated passes and routing to \`needs-human\`." || true
+            exit 0
+          fi
+
+          if [ "$verdict" = "changes" ]; then
+            labels=$(gh issue view "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '[.labels[].name] | join(",")')
+            if [[ ",${labels}," == *",agent-pass-3,"* ]]; then
+              gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels" -f "labels[]=needs-human" >/dev/null || true
+              gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
+                --body "PR #${PR_NUMBER} still has **Changes requested** after 3 automated passes. Stopping automation and routing to \`needs-human\` for human review." || true
+              gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+                --body "Reached the 3-pass automated limit on issue #${ISSUE_NUMBER}. Escalated to \`needs-human\` for human review." || true
+            else
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${ISSUE_NUMBER}/labels/agent-dispatched" >/dev/null 2>&1 || true
+              gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
+                --body "PR #${PR_NUMBER} review returned **Changes requested**. Cleared \`agent-dispatched\` so n8n schedules the next automated pass (max 3 passes before human review)." || true
+            fi
+          fi
