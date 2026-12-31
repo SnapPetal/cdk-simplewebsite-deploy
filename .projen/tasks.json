@@ -403,6 +403,7 @@
             "npm-check-updates@20",
             "--upgrade",
             "--target=minor",
+            "--cooldown=2",
             "--peer",
             "--no-deprecated",
             "--dep=dev,prod,peer,optional",
@@ -437,7 +438,8 @@
             "ts-node",
             "typescript",
             "aws-cdk-lib",
-            "constructs"
+            "constructs",
+            "--config.minimum-release-age=2880"
           ]
         },
         {

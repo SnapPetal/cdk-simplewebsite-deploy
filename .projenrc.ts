@@ -24,6 +24,11 @@ const project = new awscdk.AwsCdkConstructLibrary({
       },
     },
   },
+  // Align dependency upgrades with pnpm 12's 24h minimumReleaseAge policy so
+  // upgrade-main doesn't pull newly published packages that fail post-synth install.
+  depsUpgradeOptions: {
+    cooldown: 2,
+  },
   projenVersion: '^0.103.25',
   projenrcTs: true,
   majorVersion: 3,
